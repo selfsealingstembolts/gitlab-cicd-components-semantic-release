@@ -1,0 +1,120 @@
+spec:
+  inputs:
+    job-prefix:
+      description: A prefix for the job name
+    job-stage:
+      default: release
+      description: Stage in which to run the job
+    job-rules:
+      type: array
+      description: An array of rules to pass to job's `rules:` option
+      default:
+        - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    job-cache-key:
+      description: Job cache key
+      default: "$CI_COMMIT_REF_SLUG"
+    job-cache-path:
+      description: The path for the npm cache
+      default: ".npm/"
+    NODE_IMAGE:
+      description: The Node.js image to use
+      # renovate: datasource=docker depName=node versioning=docker
+      default: "$CI_DEPENDENCY_PROXY_GROUP_IMAGE_PREFIX/node:22.21.1"
+    SEMANTIC_RELEASE_VERSION:
+      description: The semantic-release version to use
+      # renovate: datasource=npm depName=semantic-release
+      default: 25.0.2
+    SEMANTIC_RELEASE_CONFIG_FILE:
+      description: The name of the semantic-release configuration file
+      default: ".releaserc.json"
+    SEMANTIC_RELEASE_GITLAB_TOKEN:
+      description: The variable name containing the token to use for authentication with GitLab
+      default: "$SEMANTIC_RELEASE_GITLAB_TOKEN"
+    SEMANTIC_RELEASE_GITLAB_URL:
+      description: The GitLab endpoint in the form of "https://gitlab.example.com"
+      default: "$CI_SERVER_URL"
+    SEMANTIC_RELEASE_DRY_RUN:
+      type: boolean
+      description: Set to `true` to run semantic-release in dry-run mode (don't publish a release)
+      default: false
+    SEMANTIC_RELEASE_EXTRA_ARGS:
+      description: A newline separated list of extra arguments to pass to buildah
+      default: >-
+        ""
+    NPM_PRIVATE_REGISTRY:
+      description: The scoped private registries to use in the form of "@scope:registry=https://registry.example.com"
+      default: "@semantic-release:registry=${CI_API_V4_URL}/packages/npm/"
+    NPM_TOKEN:
+      description: The token for authenticating with the npm registry
+      default: "$CI_JOB_TOKEN"
+    NODE_EXTRA_CA_CERTS:
+      description: Additional root CAs for node
+      default: "/etc/ssl/certs/ca.crt"
+    CI_COMPONENT_DEBUG:
+      default: "false"
+      description: Set to "true" to enable debug logging
+
+---
+
+"$[[ inputs.job-prefix | expand_vars ]]-semantic-release":
+  image: "$[[ inputs.NODE_IMAGE ]]"
+  stage: "$[[ inputs.job-stage ]]"
+  rules: "$[[ inputs.job-rules ]]"
+  cache:
+    key: "$[[ inputs.job-cache-key | expand_vars ]]"
+    paths:
+      - "$[[ inputs.job-cache-path ]]"
+  artifacts:
+    reports:
+      dotenv: .VERSION
+  before_script:
+    - apt-get -yq update
+    - apt-get -yq install jq
+    - npm config set cache "$[[ inputs.job-cache-path ]]"
+  script:
+    - |
+      CI_COMPONENT_DEBUG="$[[ inputs.CI_COMPONENT_DEBUG ]]"
+
+      if [[ "$CI_DEBUG_TRACE" == "true" || "$CI_COMPONENT_DEBUG" == "true" ]]; then
+        echo "Enabling debug logging; CI_COMPONENT_DEBUG or GitLab's global debug trace variable CI_DEBUG_TRACE has been set"
+        set -xv
+        DEBUG="semantic-release:*"
+      fi
+
+      # Set vars from inputs
+      SEMANTIC_RELEASE_VERSION="$[[ inputs.SEMANTIC_RELEASE_VERSION | expand_vars ]]"
+      SEMANTIC_RELEASE_CONFIG_FILE="$[[ inputs.SEMANTIC_RELEASE_CONFIG_FILE | expand_vars ]]"
+      SEMANTIC_RELEASE_EXTRA_ARGS=($[[ inputs.SEMANTIC_RELEASE_EXTRA_ARGS | expand_vars ]]) # array
+      NPM_PRIVATE_REGISTRY="$[[ inputs.NPM_PRIVATE_REGISTRY | expand_vars ]]"
+
+      # export necessary environment variables
+      if [[ -n "$[[ inputs.SEMANTIC_RELEASE_GITLAB_TOKEN ]]" ]]; then
+        export GITLAB_TOKEN="$[[ inputs.SEMANTIC_RELEASE_GITLAB_TOKEN ]]"
+      fi
+      if [[ -n "$[[ inputs.NODE_EXTRA_CA_CERTS ]]" ]]; then
+        export NODE_EXTRA_CA_CERTS="$[[ inputs.NODE_EXTRA_CA_CERTS | expand_vars ]]"
+      fi
+      if [[ -n "$[[ inputs.NPM_TOKEN ]]" ]]; then
+        export NPM_TOKEN="$[[ inputs.NPM_TOKEN ]]"
+      fi
+      export GITLAB_URL="$[[ inputs.SEMANTIC_RELEASE_GITLAB_URL | expand_vars ]]"
+
+      # Create empty array for semantic-release args
+      declare -a SEMANTIC_RELEASE_ARGS
+
+      # Enable dryrun
+      if [[ "$[[ inputs.SEMANTIC_RELEASE_DRY_RUN ]]" == 'true' ]]; then
+        SEMANTIC_RELEASE_ARGS+=("--dry-run")
+      fi
+
+      # Set private registry
+      if [[ -n "$NPM_PRIVATE_REGISTRY" ]]; then
+        npm config set "$NPM_PRIVATE_REGISTRY"
+      fi
+
+      # Install shareable presets
+      jq -c '.extends[]' "$SEMANTIC_RELEASE_CONFIG_FILE" | while read PRESET; do
+        eval "npm install --save-dev ${PRESET}"
+      done
+
+      eval "npx semantic-release@${SEMANTIC_RELEASE_VERSION} ${SEMANTIC_RELEASE_ARGS[*]} ${SEMANTIC_RELEASE_EXTRA_ARGS[*]}"

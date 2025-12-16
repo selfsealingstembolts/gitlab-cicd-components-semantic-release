@@ -1,0 +1,32 @@
+.default-rules: &default-rules
+  - if: $CI_PIPELINE_SOURCE == "schedule"
+    when: never
+  - if: $CI_COMMIT_BRANCH
+
+include:
+  - component: $CI_SERVER_FQDN/$CI_PROJECT_PATH/semantic-release@$CI_COMMIT_SHA
+    inputs:
+      job-prefix: build
+      job-stage: build
+      job-rules: *default-rules
+      SEMANTIC_RELEASE_DRY_RUN: true
+      CI_COMPONENT_DEBUG: "true"
+
+
+  - component: $CI_SERVER_FQDN/components/component-utils/test@~latest
+    inputs:
+      job-prefix: test
+      job-stage: test
+      job-rules: *default-rules
+      COMPONENT_JOB_NAME: "build-semantic-release"
+
+  - component: $CI_SERVER_FQDN/components/semantic-release/semantic-release@main
+    inputs:
+      job-prefix: "$CI_COMMIT_SHORT_SHA"
+      job-stage: release
+      job-rules:
+        - if: $CI_PIPELINE_SOURCE == "schedule"
+          when: never
+        - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+stages: [build, test, release]
